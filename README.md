@@ -1,16 +1,19 @@
 # PeriscopIQ Go SDK
 
-Zero-ID server-side event capture with no runtime dependencies beyond the Go standard library.
-The module path is `github.com/periscopiq/periscopiq-go`; publication is an owner action that
-mirrors this package into that dedicated repository and tags a release.
+Server-side event capture for [PeriscopIQ](https://docs.periscopiq.com), a privacy-first app
+analytics service. This SDK sends in Zero-ID mode (the default): no user or device identifiers.
+It has no dependencies beyond the Go standard library. The optional Anonymous Cohort mode is
+not implemented in this Go SDK.
+
+Documentation: https://docs.periscopiq.com
 
 ## Install
 
-```sh
-go get github.com/periscopiq/periscopiq-go@latest
-```
+Not yet tagged or published. Until a release tag exists, depend on a commit:
 
-Install after the owner has published a tag in the module repository.
+```sh
+go get github.com/periscopiq/periscopiq-go@main
+```
 
 ## Quickstart
 
@@ -47,5 +50,9 @@ seconds, and params are copied when enqueued.
 
 ## Conformance
 
-Run `go test ./...` from this directory. The test runner reads the shared scenario JSON and wire
-fixtures from the monorepo and uses an in-memory HTTP transport.
+Run `go test ./...` from the repository root. The tests read the shared scenario JSON and wire
+fixtures vendored under `conformance/` and use an in-memory HTTP transport.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

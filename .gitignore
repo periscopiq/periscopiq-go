@@ -1,0 +1,12 @@
+# Go build artifacts
+*.test
+*.out
+*.exe
+coverage.*
+/bin/
+/dist/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

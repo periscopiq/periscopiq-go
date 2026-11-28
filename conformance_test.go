@@ -89,7 +89,7 @@ func (transport *fixtureTransport) RoundTrip(request *http.Request) (*http.Respo
 }
 
 func TestSharedConformanceScenarios(t *testing.T) {
-	data, err := os.ReadFile("../../packages/conformance/scenarios.json")
+	data, err := os.ReadFile("conformance/scenarios.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,11 +124,11 @@ func TestSharedConformanceScenarios(t *testing.T) {
 
 func assertSharedSchemaFixtures(t *testing.T) {
 	t.Helper()
-	valid, err := os.ReadFile("../../packages/schemas/fixtures/valid/zero-id-minimal.json")
+	valid, err := os.ReadFile("conformance/fixtures/valid/zero-id-minimal.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	invalid, err := os.ReadFile("../../packages/schemas/fixtures/invalid/cohort-field-in-zero-id.json")
+	invalid, err := os.ReadFile("conformance/fixtures/invalid/cohort-field-in-zero-id.json")
 	if err != nil {
 		t.Fatal(err)
 	}
