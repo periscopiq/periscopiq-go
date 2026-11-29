@@ -74,6 +74,30 @@ func TestShutdownSendsServerZeroIDEnvelope(t *testing.T) {
 	if context["platform"] != "server" {
 		t.Fatalf("unexpected platform: %v", context["platform"])
 	}
+	if context["locale"] != "und" {
+		t.Fatalf("unexpected default locale: %v", context["locale"])
+	}
+}
+
+func TestCallerLocaleIsPreserved(t *testing.T) {
+	transport := &scriptedTransport{}
+	options := testOptions(transport)
+	options.Locale = "fr-CA"
+	client, err := newClient(options, func(_ time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Event("locale")
+	if err := client.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	var payload envelope
+	if err := json.Unmarshal([]byte(transport.bodies[0]), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Context.Locale != "fr-CA" {
+		t.Fatalf("got locale %q, want caller-supplied locale fr-CA", payload.Context.Locale)
+	}
 }
 
 func TestOptOutDropsBufferedEvents(t *testing.T) {
