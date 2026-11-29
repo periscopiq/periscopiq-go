@@ -5,6 +5,8 @@ analytics service. This SDK sends in Zero-ID mode (the default): no user or devi
 It has no dependencies beyond the Go standard library. The optional Anonymous Cohort mode is
 not implemented in this Go SDK.
 
+This server SDK stores nothing on an end-user device and sends no end-user identifier by default.
+
 Documentation: https://docs.periscopiq.com
 
 ## Install
