@@ -16,6 +16,12 @@
       "expectedRetryAfterMs": 2000
     },
     {
+      "id": "retry-408",
+      "description": "A request timeout retries the same batch with the same key.",
+      "responses": [{ "status": 408 }, { "status": 202 }],
+      "expectedAttempts": 2
+    },
+    {
       "id": "retry-5xx",
       "description": "A transient server error retries the same batch with the same key.",
       "responses": [{ "status": 503 }, { "status": 202 }],
@@ -46,7 +52,7 @@
     },
     {
       "id": "privacy-mode",
-      "description": "The Web SDK stays Zero-ID and never emits cohort identifiers.",
+      "description": "The SDK stays Zero-ID and never emits cohort identifiers.",
       "expectedPrivacyMode": "zero_id",
       "forbidCohortHash": true
     },

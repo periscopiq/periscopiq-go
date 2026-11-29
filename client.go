@@ -38,7 +38,9 @@ var (
 	namePattern   = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
 	paramPattern  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,31}$`)
 	unitPattern   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
-	localePattern = regexp.MustCompile(`^[a-z]{2,3}(?:-[A-Za-z]{2,4}){0,3}$`)
+	languagePart  = regexp.MustCompile(`^[A-Za-z]{2,3}$`)
+	scriptPart    = regexp.MustCompile(`^[A-Za-z]{4}$`)
+	regionPart    = regexp.MustCompile(`^[A-Za-z]{2}$`)
 )
 
 // Options configures one server-side SDK client. Keep the ingest key in server-side secret storage.
@@ -49,6 +51,8 @@ type Options struct {
 	Endpoint    string
 	Environment string
 	BatchSize   int
+	// Locale accepts a BCP 47 language, optional script, and optional ISO 3166-1
+	// alpha-2 region. It is normalized before transmission; empty uses "und".
 	Locale      string
 	OSMajor     int
 	DeviceClass string
@@ -130,6 +134,11 @@ func newClient(options Options, retryWait func(time.Duration)) (*Client, error) 
 	if options.Locale == "" {
 		options.Locale = "und"
 	}
+	locale, ok := normalizeLocale(options.Locale)
+	if !ok {
+		return nil, errors.New("invalid locale")
+	}
+	options.Locale = locale
 	if options.DeviceClass == "" {
 		options.DeviceClass = "other"
 	}
@@ -140,13 +149,16 @@ func newClient(options Options, retryWait func(time.Duration)) (*Client, error) 
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	clientCopy := *client
-	clientCopy.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
+	clientCopy := &http.Client{
+		Transport: client.Transport,
+		Timeout:   client.Timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 	instance := &Client{
 		options:    options,
-		httpClient: &clientCopy,
+		httpClient: clientCopy,
 		retryWait:  retryWait,
 		closed:     make(chan struct{}),
 	}
@@ -166,8 +178,24 @@ func validateOptions(options Options) error {
 		return errors.New("invalid app version")
 	}
 	parsed, err := url.Parse(options.Endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil ||
+		parsed.Opaque != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" ||
+		strings.Contains(options.Endpoint, "#") {
 		return errors.New("invalid endpoint")
+	}
+	if port := parsed.Port(); port != "" {
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return errors.New("invalid endpoint")
+		}
+	}
+	if len(options.IngestKey) > 4096 || strings.TrimSpace(options.IngestKey) != options.IngestKey {
+		return errors.New("invalid ingest key")
+	}
+	for _, character := range options.IngestKey {
+		if character < 0x21 || character > 0x7e {
+			return errors.New("invalid ingest key")
+		}
 	}
 	if options.Environment != "production" && options.Environment != "testflight" && options.Environment != "debug" {
 		return errors.New("invalid environment")
@@ -178,7 +206,7 @@ func validateOptions(options Options) error {
 	if options.OSMajor < 0 || options.OSMajor > 999 {
 		return errors.New("invalid os major")
 	}
-	if !localePattern.MatchString(options.Locale) {
+	if locale, ok := normalizeLocale(options.Locale); !ok || locale != options.Locale {
 		return errors.New("invalid locale")
 	}
 	switch options.DeviceClass {
@@ -187,6 +215,27 @@ func validateOptions(options Options) error {
 		return errors.New("invalid device class")
 	}
 	return nil
+}
+
+func normalizeLocale(locale string) (string, bool) {
+	parts := strings.Split(strings.ReplaceAll(locale, "_", "-"), "-")
+	if len(parts) < 1 || len(parts) > 3 || !languagePart.MatchString(parts[0]) {
+		return "", false
+	}
+	normalized := []string{strings.ToLower(parts[0])}
+	index := 1
+	if index < len(parts) && scriptPart.MatchString(parts[index]) {
+		normalized = append(normalized, strings.ToUpper(parts[index][:1])+strings.ToLower(parts[index][1:]))
+		index++
+	}
+	if index < len(parts) && regionPart.MatchString(parts[index]) {
+		normalized = append(normalized, strings.ToUpper(parts[index]))
+		index++
+	}
+	if index != len(parts) {
+		return "", false
+	}
+	return strings.Join(normalized, "-"), true
 }
 
 // View records a view event.
@@ -215,6 +264,7 @@ func (c *Client) OptOut() {
 	c.mu.Lock()
 	c.stopped = true
 	c.events = nil
+	c.abortSendLocked()
 	c.cond.Broadcast()
 	c.mu.Unlock()
 }
@@ -473,7 +523,9 @@ func (c *Client) sendLoop() {
 		c.mu.Unlock()
 
 		if body != "" {
-			c.sendBatch(sendCtx, body)
+			sendCtx, sendCancel := context.WithTimeout(sendCtx, operationTimeout)
+			c.sendBatchSafely(sendCtx, body)
+			sendCancel()
 			cancel()
 		}
 
@@ -489,6 +541,15 @@ func (c *Client) sendLoop() {
 		c.cond.Broadcast()
 		c.mu.Unlock()
 	}
+}
+
+func (c *Client) sendBatchSafely(ctx context.Context, body string) {
+	defer func() {
+		if recover() != nil {
+			c.diagnostic("batch dropped")
+		}
+	}()
+	c.sendBatch(ctx, body)
 }
 
 func (c *Client) makeBatchLocked() ([]wireEvent, string) {
@@ -561,6 +622,10 @@ func (c *Client) sendBatch(ctx context.Context, body string) {
 			c.diagnostic("batch dropped")
 			return
 		}
+		if response == nil || response.Body == nil {
+			c.diagnostic("batch dropped")
+			return
+		}
 		_, _ = io.Copy(io.Discard, response.Body)
 		_ = response.Body.Close()
 		if response.StatusCode == http.StatusAccepted {
@@ -574,7 +639,8 @@ func (c *Client) sendBatch(ctx context.Context, body string) {
 			c.diagnostic("bad key")
 			return
 		}
-		if attempt < maxAttempts && (response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500) {
+		if attempt < maxAttempts && (response.StatusCode == http.StatusRequestTimeout ||
+			response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500) {
 			delay := retryDelay(attempt)
 			if response.StatusCode == http.StatusTooManyRequests {
 				if retryAfter, ok := parseRetryAfter(response.Header.Get("Retry-After")); ok {

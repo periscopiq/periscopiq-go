@@ -9,6 +9,20 @@ This server SDK stores nothing on an end-user device and sends no end-user ident
 
 Documentation: https://docs.periscopiq.com
 
+## Store privacy-label guidance
+
+**Draft — pending legal review.** Store disclosures depend on the complete app and its
+configuration; review them with counsel before submission. Do not describe this integration as
+"Data Not Collected."
+
+- **Apple App Store:** Product Interaction and Diagnostics; Not Linked to You; Not Used for
+  Tracking.
+- **Google Play:** App interactions and diagnostics; data is not shared; no user or device
+  identifiers.
+
+These are draft disclosures for the SDK's default Zero-ID behavior, not a substitute for reviewing
+other SDKs, app code, event parameters, or backend processing.
+
 ## Install
 
 Not yet tagged or published. Until a release tag exists, depend on a commit:

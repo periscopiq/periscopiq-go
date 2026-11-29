@@ -100,6 +100,81 @@ func TestCallerLocaleIsPreserved(t *testing.T) {
 	}
 }
 
+func TestLocaleIsNormalized(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+		ok    bool
+	}{
+		{input: "EN_us", want: "en-US", ok: true},
+		{input: "zh-hANT-tw", want: "zh-Hant-TW", ok: true},
+		{input: "sr_Latn_RS", want: "sr-Latn-RS", ok: true},
+		{input: "und", want: "und", ok: true},
+		{input: "en-USA", ok: false},
+		{input: "en-Latn-419", ok: false},
+		{input: "en-US-extra", ok: false},
+	}
+	for _, test := range tests {
+		got, ok := normalizeLocale(test.input)
+		if got != test.want || ok != test.ok {
+			t.Errorf("normalizeLocale(%q) = (%q, %v), want (%q, %v)", test.input, got, ok, test.want, test.ok)
+		}
+	}
+}
+
+func TestNormalizedLocaleIsSent(t *testing.T) {
+	transport := &scriptedTransport{}
+	options := testOptions(transport)
+	options.Locale = "zh-hANT_tw"
+	client, err := newClient(options, func(_ time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Event("locale")
+	if err := client.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	var payload envelope
+	if err := json.Unmarshal([]byte(transport.bodies[0]), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Context.Locale != "zh-Hant-TW" {
+		t.Fatalf("got locale %q, want zh-Hant-TW", payload.Context.Locale)
+	}
+}
+
+func TestInvalidEndpointAndIngestKeyAreRejected(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*Options)
+	}{
+		{name: "endpoint query", change: func(options *Options) {
+			options.Endpoint += "?token=secret"
+		}},
+		{name: "empty endpoint query", change: func(options *Options) {
+			options.Endpoint += "?"
+		}},
+		{name: "endpoint fragment", change: func(options *Options) {
+			options.Endpoint += "#fragment"
+		}},
+		{name: "invalid endpoint port", change: func(options *Options) {
+			options.Endpoint = "https://ingest.example.test:70000/v1/ingest"
+		}},
+		{name: "ingest key control character", change: func(options *Options) {
+			options.IngestKey += "\r\nX-Injected: yes"
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			options := testOptions(nil)
+			test.change(&options)
+			if _, err := NewClient(options); err == nil {
+				t.Fatal("NewClient accepted invalid options")
+			}
+		})
+	}
+}
+
 func TestOptOutDropsBufferedEvents(t *testing.T) {
 	transport := &scriptedTransport{}
 	client, err := newClient(testOptions(transport), func(_ time.Duration) {})
@@ -116,6 +191,66 @@ func TestOptOutDropsBufferedEvents(t *testing.T) {
 	}
 }
 
+type cancellableTransport struct {
+	started   chan struct{}
+	cancelled chan struct{}
+}
+
+func (transport *cancellableTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	close(transport.started)
+	<-request.Context().Done()
+	close(transport.cancelled)
+	return nil, request.Context().Err()
+}
+
+func TestOptOutCancelsInFlightRequest(t *testing.T) {
+	transport := &cancellableTransport{
+		started:   make(chan struct{}),
+		cancelled: make(chan struct{}),
+	}
+	options := testOptions(nil)
+	options.BatchSize = 1
+	options.HTTPClient = &http.Client{Transport: transport}
+	client, err := newClient(options, func(_ time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Event("in_flight")
+	select {
+	case <-transport.started:
+	case <-time.After(time.Second):
+		t.Fatal("sender did not start the request")
+	}
+	client.OptOut()
+	select {
+	case <-transport.cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("opt-out did not cancel the request")
+	}
+	if err := client.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type panickingTransport struct{}
+
+func (panickingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("transport failure")
+}
+
+func TestTransportPanicDoesNotEscapeSender(t *testing.T) {
+	options := testOptions(nil)
+	options.HTTPClient = &http.Client{Transport: panickingTransport{}}
+	client, err := newClient(options, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Event("transport_panic")
+	if err := client.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUnauthorizedKeyStopsTheClient(t *testing.T) {
 	transport := &scriptedTransport{responses: []int{http.StatusUnauthorized, http.StatusAccepted}}
 	client, err := newClient(testOptions(transport), func(_ time.Duration) {})
@@ -129,6 +264,21 @@ func TestUnauthorizedKeyStopsTheClient(t *testing.T) {
 	_ = client.Shutdown()
 	if len(transport.requests) != 1 {
 		t.Fatalf("got %d requests after 401, want 1", len(transport.requests))
+	}
+}
+
+func TestClientErrorDoesNotRetry(t *testing.T) {
+	transport := &scriptedTransport{responses: []int{http.StatusBadRequest, http.StatusAccepted}}
+	client, err := newClient(testOptions(transport), func(_ time.Duration) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Event("invalid_request")
+	if err := client.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if len(transport.requests) != 1 {
+		t.Fatalf("got %d requests after 400, want 1", len(transport.requests))
 	}
 }
 

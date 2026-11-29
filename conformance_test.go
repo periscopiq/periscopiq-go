@@ -2,7 +2,6 @@ package periscopiq
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -17,9 +16,10 @@ import (
 )
 
 type fixtureResponse struct {
-	Status  int               `json:"status"`
-	Headers map[string]string `json:"headers"`
-	Timeout bool              `json:"timeout"`
+	Status    int               `json:"status"`
+	Headers   map[string]string `json:"headers"`
+	Timeout   bool              `json:"timeout"`
+	TimeoutMS int               `json:"timeoutMs"`
 }
 
 type fixtureInput struct {
@@ -74,7 +74,8 @@ func (transport *fixtureTransport) RoundTrip(request *http.Request) (*http.Respo
 		transport.responses = transport.responses[1:]
 	}
 	if response.Timeout {
-		return nil, errors.New("fixture timeout")
+		<-request.Context().Done()
+		return nil, request.Context().Err()
 	}
 	header := make(http.Header)
 	for key, value := range response.Headers {
@@ -100,6 +101,7 @@ func TestSharedConformanceScenarios(t *testing.T) {
 	wantIDs := []string{
 		"batching",
 		"retry-429",
+		"retry-408",
 		"retry-5xx",
 		"retry-timeout",
 		"retry-limit",
@@ -157,13 +159,24 @@ func assertSharedSchemaFixtures(t *testing.T) {
 func runScenario(t *testing.T, scenario fixtureScenario) {
 	t.Helper()
 	transport := &fixtureTransport{responses: append([]fixtureResponse(nil), scenario.Responses...)}
+	httpClient := &http.Client{Transport: transport}
+	for _, response := range scenario.Responses {
+		if response.Timeout {
+			timeout := response.TimeoutMS
+			if timeout <= 0 {
+				timeout = 50
+			}
+			httpClient.Timeout = time.Duration(timeout) * time.Millisecond
+			break
+		}
+	}
 	options := Options{
 		AppID:      "app_test000000000000000000000000",
 		IngestKey:  "fixture-ingest-key",
 		AppVersion: "1.2.3",
 		Endpoint:   "https://ingest.example.test/v1/ingest",
 		BatchSize:  scenario.Input.BatchSize,
-		HTTPClient: &http.Client{Transport: transport},
+		HTTPClient: httpClient,
 	}
 	if options.BatchSize == 0 {
 		options.BatchSize = 25
@@ -282,12 +295,13 @@ func assertConformantRequest(t *testing.T, request fixtureRequest, scenario fixt
 		t.Fatalf("invalid sdk metadata: %v", sdk)
 	}
 	context := payload["context"].(map[string]any)
+	locale, localeOK := normalizeLocale(context["locale"].(string))
 	if len(context) != 5 || context["platform"] != "server" {
 		t.Fatalf("invalid server context: %v", context)
 	}
 	if context["osMajor"].(float64) < 0 ||
 		!semverPattern.MatchString(context["appVersion"].(string)) ||
-		!localePattern.MatchString(context["locale"].(string)) {
+		!localeOK || locale != context["locale"] {
 		t.Fatalf("invalid context values: %v", context)
 	}
 	events := payload["events"].([]any)
